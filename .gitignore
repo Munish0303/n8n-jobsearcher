@@ -1,0 +1,19 @@
+# ---- secrets: never commit these ----
+API Keys.txt
+*.local.json
+.env
+.env.*
+!.env.example
+**/secrets.toml
+
+# ---- n8n local data ----
+.n8n/
+
+# ---- generated output ----
+*.xlsx
+
+# ---- OS / editor ----
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

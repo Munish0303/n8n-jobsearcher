@@ -1,0 +1,182 @@
+{
+  "name": "Job Matcher (PDF CV + Groq + Excel Email)",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Werkstudent Job Matcher",
+        "formDescription": "Find Werkstudent / Data / AI jobs around NRW, rated against your CV. Upload your CV (PDF) and you'll get an Excel report by email.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Role",
+              "placeholder": "Werkstudent Data Scientist",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Job type",
+              "fieldType": "dropdown",
+              "fieldOptions": {
+                "values": [
+                  { "option": "Job (Arbeit)" },
+                  { "option": "Internship / Trainee (Praktikum)" },
+                  { "option": "Apprenticeship / Dual Study (Ausbildung)" },
+                  { "option": "Self-employment (Selbständigkeit)" }
+                ]
+              }
+            },
+            {
+              "fieldLabel": "Locations",
+              "placeholder": "Düsseldorf, Dortmund"
+            },
+            {
+              "fieldLabel": "Radius",
+              "fieldType": "number",
+              "placeholder": "50"
+            },
+            {
+              "fieldLabel": "CV",
+              "fieldType": "file",
+              "requiredField": true,
+              "acceptFileTypes": ".pdf",
+              "multipleFiles": false
+            },
+            {
+              "fieldLabel": "Email",
+              "fieldType": "email",
+              "requiredField": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "form-trigger",
+      "name": "On form submission",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.1,
+      "position": [-380, 300]
+    },
+    {
+      "parameters": {
+        "operation": "pdf",
+        "binaryPropertyName": "CV",
+        "options": {}
+      },
+      "id": "extract-file",
+      "name": "Extract from File",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [-160, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer REPLACE_WITH_YOUR_GROQ_API_KEY"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: \"llama-3.3-70b-versatile\", messages: [{ role: \"user\", content: \"Summarize the following CV text into a concise candidate profile covering education, skills, tools, experience and languages. Plain text only. CV: \" + $json.text }] }) }}",
+        "options": {}
+      },
+      "id": "extract-cv",
+      "name": "Extract CV info",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [60, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const f = $('On form submission').first().json;\nconst role = (f.Role || '').trim();\nconst radius = Number(f.Radius) || 50;\nconst jobTypeLabel = (f['Job type'] || '').trim();\nconst typeMap = { 'Job (Arbeit)': '1', 'Internship / Trainee (Praktikum)': '34', 'Apprenticeship / Dual Study (Ausbildung)': '4', 'Self-employment (Selbständigkeit)': '2' };\nconst angebotsart = typeMap[jobTypeLabel] || '1';\nlet cv = '';\ntry { cv = $('Extract CV info').first().json.choices[0].message.content || ''; } catch (e) { cv = ''; }\nconst locations = (f.Locations || 'Düsseldorf, Dortmund').split(',').map(s => s.trim()).filter(Boolean);\nconst seen = {};\nfor (const wo of locations) {\n  let data;\n  try {\n    data = await this.helpers.httpRequest({ method: 'GET', url: 'https://rest.arbeitsagentur.de/jobboerse/jobsuche-service/pc/v4/jobs', qs: { was: role, wo: wo, umkreis: radius, angebotsart: angebotsart, page: 1, size: 50 }, headers: { 'X-API-Key': 'jobboerse-jobsuche', 'Accept': 'application/json' }, json: true });\n  } catch (e) { continue; }\n  for (const job of (data.stellenangebote || [])) {\n    const refnr = job.refnr;\n    if (!refnr || seen[refnr]) continue;\n    const ort = job.arbeitsort || {};\n    const title = (job.titel || '').trim();\n    const company = (job.arbeitgeber || '').trim();\n    const location = ((ort.plz || '') + ' ' + (ort.ort || '')).trim();\n    const profession = job.beruf || '';\n    const link = 'https://www.arbeitsagentur.de/jobsuche/jobdetail/' + encodeURIComponent(refnr);\n    const prompt = 'The candidate wants a role similar to: ' + role + '. The job ad below is in German. Rate from 1 to 10 how well this job matches the candidate, weighting the desired role most heavily and then the CV fit (10 = perfect match for the desired role). Also translate the job title to English. CV: ' + cv + ' . JOB Title: ' + title + '. Company: ' + company + '. Location: ' + location + '. Profession: ' + profession + '.';\n    seen[refnr] = { title: title, company: company, location: location, profession: profession, link: link, prompt: prompt };\n  }\n}\nreturn Object.values(seen).slice(0, 8).map(j => ({ json: j }));"
+      },
+      "id": "search-jobs",
+      "name": "Search jobs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [280, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer REPLACE_WITH_YOUR_GROQ_API_KEY"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: \"llama-3.3-70b-versatile\", messages: [{ role: \"user\", content: $json.prompt + \" Respond ONLY as a JSON object with an integer field score, a string field reason, and a string field title_en.\" }], response_format: { type: \"json_object\" } }) }}",
+        "options": { "batching": { "batch": { "batchSize": 1, "batchInterval": 3000 } } }
+      },
+      "id": "groq-score",
+      "name": "Score with Groq",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [500, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const jobs = $('Search jobs').all();\nconst resp = $input.all();\nconst out = [];\nfor (let i = 0; i < resp.length; i++) {\n  const j = jobs[i] ? jobs[i].json : {};\n  let score = 0; let reason = ''; let titleEn = '';\n  try {\n    const text = resp[i].json.choices[0].message.content;\n    const parsed = JSON.parse(text);\n    score = Number(parsed.score) || 0;\n    reason = parsed.reason || '';\n    titleEn = parsed.title_en || '';\n  } catch (e) { reason = 'scoring failed'; }\n  out.push({ json: { Score: score, 'Title (EN)': titleEn || j.title, 'Title (DE)': j.title, Company: j.company, Location: j.location, Why: reason, Link: j.link } });\n}\nout.sort((a, b) => b.json.Score - a.json.Score);\nreturn out;"
+      },
+      "id": "parse-score",
+      "name": "Parse Score",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [720, 300]
+    },
+    {
+      "parameters": {
+        "operation": "xlsx",
+        "options": {
+          "fileName": "job_matches.xlsx",
+          "sheetName": "Job Matches"
+        }
+      },
+      "id": "to-excel",
+      "name": "Convert to Excel",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [940, 300]
+    },
+    {
+      "parameters": {
+        "fromEmail": "youremail@gmail.com",
+        "toEmail": "={{ $('On form submission').first().json.Email }}",
+        "subject": "Your Werkstudent job matches",
+        "emailFormat": "text",
+        "text": "Hi,\n\nAttached is your Excel report with jobs rated against your CV (best matches first). Job titles are shown in both German and English.\n\nGood luck!\n— Job Matcher",
+        "options": {
+          "attachments": "data"
+        }
+      },
+      "id": "send-email",
+      "name": "Send Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1160, 300]
+    }
+  ],
+  "connections": {
+    "On form submission": { "main": [[{ "node": "Extract from File", "type": "main", "index": 0 }]] },
+    "Extract from File": { "main": [[{ "node": "Extract CV info", "type": "main", "index": 0 }]] },
+    "Extract CV info": { "main": [[{ "node": "Search jobs", "type": "main", "index": 0 }]] },
+    "Search jobs": { "main": [[{ "node": "Score with Groq", "type": "main", "index": 0 }]] },
+    "Score with Groq": { "main": [[{ "node": "Parse Score", "type": "main", "index": 0 }]] },
+    "Parse Score": { "main": [[{ "node": "Convert to Excel", "type": "main", "index": 0 }]] },
+    "Convert to Excel": { "main": [[{ "node": "Send Email", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "pinData": {},
+  "meta": {}
+}
